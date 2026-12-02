@@ -45,6 +45,23 @@ object PayloadRunner {
         return executeAsRoot(restoreScript)
     }
 
+    fun readCurrentFreqSummary(context: Context? = null): String {
+        @Suppress("UNUSED_PARAMETER")
+        val appContext = context?.applicationContext
+        val readScript = """
+            if [ -d /sys/devices/system/cpu/cpufreq/policy0 ]; then
+                cur=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq 2>/dev/null || echo "N/A")
+                minf=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null || echo "N/A")
+                maxf=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || echo "N/A")
+                echo "policy0 cur=${'$'}cur kHz | min=${'$'}minf kHz | max=${'$'}maxf kHz"
+            else
+                echo "policy0 unavailable"
+            fi
+        """.trimIndent()
+        val res = executeAsRoot(readScript)
+        return if (res.output.isNotBlank()) res.output else "Unable to read policy0 frequencies"
+    }
+
     fun buildCommand(
         p0_min: Int = MIN_P0,
         p0_max: Int = MAX_P0
