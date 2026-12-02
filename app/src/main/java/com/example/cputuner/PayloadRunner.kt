@@ -26,6 +26,25 @@ object PayloadRunner {
         return applyPolicy0(p0_min = p0_min, p0_max = p0_max)
     }
 
+    fun stopAndRestore(context: Context? = null): RunResult {
+        @Suppress("UNUSED_PARAMETER")
+        val appContext = context?.applicationContext
+        val restoreScript = """
+            if [ -d /sys/devices/system/cpu/cpufreq/policy0 ]; then
+                min_avail=$(cat /sys/devices/system/cpu/cpufreq/policy0/cpuinfo_min_freq 2>/dev/null)
+                max_avail=$(cat /sys/devices/system/cpu/cpufreq/policy0/cpuinfo_max_freq 2>/dev/null)
+                if [ -n "$min_avail" ] && [ -n "$max_avail" ]; then
+                    echo "$min_avail" > /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null || true
+                    echo "$max_avail" > /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
+                fi
+                echo "restored policy0 min=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null) max=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null)"
+            else
+                echo "policy0 directory not found"
+            fi
+        """.trimIndent()
+        return executeAsRoot(restoreScript)
+    }
+
     fun buildCommand(
         p0_min: Int = MIN_P0,
         p0_max: Int = MAX_P0
