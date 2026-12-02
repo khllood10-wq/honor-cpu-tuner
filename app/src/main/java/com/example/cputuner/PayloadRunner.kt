@@ -144,43 +144,4 @@ object PayloadRunner {
                     chmod 644 /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq \
                               /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
                     echo "$safeMax" > /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
-                    echo "$safeMin" > /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null || true
-                    echo "$safeMax" > /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
-                    fixed=1
-                fi
-                minf=${'$'}(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null)
-                maxf=${'$'}(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null)
-            else
-                minf=""
-                maxf=""
-            fi
-            lp=${'$'}(settings get global low_power 2>/dev/null || echo "N/A")
-            echo "${'$'}{minf}|${'$'}{maxf}|${'$'}{lp}|${'$'}{fixed}"
-        """.trimIndent()
-
-        val res = executeAsRoot(script)
-        val parts = res.output.lineSequence().lastOrNull()?.split("|") ?: emptyList()
-        return GuardStatus(
-            minFreq = parts.getOrNull(0)?.toIntOrNull(),
-            maxFreq = parts.getOrNull(1)?.toIntOrNull(),
-            lowPower = parts.getOrNull(2)?.ifBlank { "N/A" } ?: "N/A",
-            fixedNow = parts.getOrNull(3)?.trim() == "1"
-        )
-    }
-
-    fun buildCommand(
-        p0_min: Int = MIN_P0,
-        p0_max: Int = MAX_P0
-    ): String {
-        val safeMin = if (p0_min >= 1900000) p0_min else MIN_P0
-        val safeMax = if (p0_max >= safeMin) p0_max else MAX_P0
-
-        return """
-            settings put global low_power 1 2>/dev/null || true
-            settings put global low_power_sticky 1 2>/dev/null || true
-            settings put global activity_manager_constants "$ACTIVITY_MANAGER_CONSTANTS" 2>/dev/null || true
-
-            if [ -d /sys/devices/system/cpu/cpufreq/policy0 ]; then
-                chmod 644 /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq \
-                          /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
-                echo "$safeMax" > /sys/devices/system/cpu/cpufreq
+                    echo "$safeMin" > /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/
