@@ -67,9 +67,8 @@ object PayloadRunner {
         val safeMax = if (p0_max >= safeMin) p0_max else MAX_P0
         val appContext = context?.applicationContext
 
-        try {
-            appContext?.let { CpuGuardService.startGuard(it, safeMin, safeMax) }
-        } catch (_: Throwable) {
+        if (appContext != null) {
+            CpuGuardService.startGuard(appContext, safeMin, safeMax)
         }
 
         return applyPolicy0(p0_min = safeMin, p0_max = safeMax)
@@ -77,9 +76,8 @@ object PayloadRunner {
 
     fun stopAndRestore(context: Context? = null): RunResult {
         val appContext = context?.applicationContext
-        try {
-            appContext?.let { CpuGuardService.stopGuard(it) }
-        } catch (_: Throwable) {
+        if (appContext != null) {
+            CpuGuardService.stopGuard(appContext)
         }
 
         val restoreScript = """
