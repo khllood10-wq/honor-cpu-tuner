@@ -1,5 +1,6 @@
 package com.example.cputuner
 
+import android.content.Context
 import java.io.BufferedReader
 import java.io.DataOutputStream
 import java.io.InputStreamReader
@@ -14,6 +15,16 @@ object PayloadRunner {
         val output: String,
         val exitCode: Int
     )
+
+    fun runPayload(
+        context: Context? = null,
+        p0_min: Int = MIN_P0,
+        p0_max: Int = MAX_P0
+    ): RunResult {
+        @Suppress("UNUSED_PARAMETER")
+        val appContext = context?.applicationContext
+        return applyPolicy0(p0_min = p0_min, p0_max = p0_max)
+    }
 
     fun buildCommand(
         p0_min: Int = MIN_P0,
