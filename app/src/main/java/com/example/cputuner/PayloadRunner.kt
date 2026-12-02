@@ -6,7 +6,7 @@ import java.io.DataOutputStream
 import java.io.InputStreamReader
 
 object PayloadRunner {
-    // تثبيت مجموعة المعالج policy0 على 1900 ميغاهرتز (1900000 كيلوهرتز)
+    // تثبيت policy0 على 1900000 كيلوهرتز (1.9 جيجاهرتز)
     const val MIN_P0 = 1900000
     const val MAX_P0 = 1900000
 
@@ -52,35 +52,53 @@ object PayloadRunner {
         val exitCode: Int
     )
 
+    data class GuardStatus(
+        val minFreq: Int?,
+        val maxFreq: Int?,
+        val lowPower: String,
+        val fixedNow: Boolean
+    )
+
     fun runPayload(
         context: Context? = null,
         p0_min: Int = MIN_P0,
         p0_max: Int = MAX_P0
     ): RunResult {
-        @Suppress("UNUSED_PARAMETER")
+        val safeMin = if (p0_min >= 1900000) p0_min else MIN_P0
+        val safeMax = if (p0_max >= safeMin) p0_max else MAX_P0
         val appContext = context?.applicationContext
-        return applyPolicy0(p0_min = p0_min, p0_max = p0_max)
+        val result = applyPolicy0(p0_min = safeMin, p0_max = safeMax)
+        appContext?.let { CpuGuardService.startGuard(it, safeMin, safeMax) }
+        return result
     }
 
     fun stopAndRestore(context: Context? = null): RunResult {
-        @Suppress("UNUSED_PARAMETER")
         val appContext = context?.applicationContext
+        appContext?.let { CpuGuardService.stopGuard(it) }
+
         val restoreScript = """
+            rm -f /dev/.cputuner_guard.stop
+            touch /dev/.cputuner_guard.stop
+            for pid in ${'$'}(ps -ef 2>/dev/null | grep "cputuner_policy0_guard" | grep -v grep | awk '{print ${'$'}2}'); do
+                kill -9 "${'$'}pid" 2>/dev/null || true
+            done
+
             settings put global low_power 0 2>/dev/null || true
             settings put global low_power_sticky 0 2>/dev/null || true
             settings delete global activity_manager_constants 2>/dev/null || true
 
             for pol in /sys/devices/system/cpu/cpufreq/policy*; do
                 [ -d "${'$'}pol" ] || continue
-                min_avail=$(cat "${'$'}pol/cpuinfo_min_freq" 2>/dev/null)
-                max_avail=$(cat "${'$'}pol/cpuinfo_max_freq" 2>/dev/null)
+                min_avail=${'$'}(cat "${'$'}pol/cpuinfo_min_freq" 2>/dev/null)
+                max_avail=${'$'}(cat "${'$'}pol/cpuinfo_max_freq" 2>/dev/null)
                 if [ -n "${'$'}min_avail" ] && [ -n "${'$'}max_avail" ]; then
                     chmod 644 "${'$'}pol/scaling_min_freq" "${'$'}pol/scaling_max_freq" 2>/dev/null || true
                     echo "${'$'}max_avail" > "${'$'}pol/scaling_max_freq" 2>/dev/null || true
                     echo "${'$'}min_avail" > "${'$'}pol/scaling_min_freq" 2>/dev/null || true
                 fi
             done
-            echo "تمت استعادة الإعدادات وترددات المعالج"
+            rm -f /dev/.cputuner_guard.stop
+            echo "تم إيقاف الحماية واستعادة الإعدادات والترددات"
         """.trimIndent()
         return executeAsRoot(restoreScript)
     }
@@ -89,59 +107,119 @@ object PayloadRunner {
         @Suppress("UNUSED_PARAMETER")
         val appContext = context?.applicationContext
         val readScript = """
-            lp=$(settings get global low_power 2>/dev/null || echo "غير متاح")
-            lps=$(settings get global low_power_sticky 2>/dev/null || echo "غير متاح")
-            amc=$(settings get global activity_manager_constants 2>/dev/null || echo "غير متاح")
+            lp=${'$'}(settings get global low_power 2>/dev/null || echo "N/A")
+            lps=${'$'}(settings get global low_power_sticky 2>/dev/null || echo "N/A")
             p0_summary="policy0 غير متاح"
             if [ -d /sys/devices/system/cpu/cpufreq/policy0 ]; then
-                cur=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq 2>/dev/null || echo "غير متاح")
-                minf=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null || echo "غير متاح")
-                maxf=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || echo "غير متاح")
-                p0_summary="policy0 الحالي=${'$'}cur | الأدنى=${'$'}minf | الأقصى=${'$'}maxf"
+                cur=${'$'}(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq 2>/dev/null || echo "N/A")
+                minf=${'$'}(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null || echo "N/A")
+                maxf=${'$'}(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || echo "N/A")
+                p0_summary="policy0 cur=${'$'}cur | min=${'$'}minf | max=${'$'}maxf"
             fi
-            echo "${'$'}p0_summary | توفير الطاقة=${'$'}lp | الثابت=${'$'}lps | constants=${'$'}amc"
+            echo "${'$'}p0_summary | low_power=${'$'}lp | sticky=${'$'}lps"
         """.trimIndent()
         val res = executeAsRoot(readScript)
         return if (res.output.isNotBlank()) res.output else "تعذر قراءة الحالة الحالية"
+    }
+
+    fun enforcePolicy0OnceAndRead(
+        p0_min: Int = MIN_P0,
+        p0_max: Int = MAX_P0
+    ): GuardStatus {
+        val safeMin = if (p0_min >= 1900000) p0_min else MIN_P0
+        val safeMax = if (p0_max >= safeMin) p0_max else MAX_P0
+
+        val script = """
+            fixed=0
+            if [ -d /sys/devices/system/cpu/cpufreq/policy0 ]; then
+                minf=${'$'}(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null)
+                maxf=${'$'}(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null)
+                if [ "${'$'}minf" != "$safeMin" ] || [ "${'$'}maxf" != "$safeMax" ]; then
+                    chmod 644 /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq \
+                              /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
+                    echo "$safeMax" > /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
+                    echo "$safeMin" > /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null || true
+                    echo "$safeMax" > /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
+                    fixed=1
+                fi
+                minf=${'$'}(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null)
+                maxf=${'$'}(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null)
+            else
+                minf=""
+                maxf=""
+            fi
+            lp=${'$'}(settings get global low_power 2>/dev/null || echo "N/A")
+            echo "${'$'}{minf}|${'$'}{maxf}|${'$'}{lp}|${'$'}{fixed}"
+        """.trimIndent()
+
+        val res = executeAsRoot(script)
+        val parts = res.output.lineSequence().lastOrNull()?.split("|") ?: emptyList()
+        return GuardStatus(
+            minFreq = parts.getOrNull(0)?.toIntOrNull(),
+            maxFreq = parts.getOrNull(1)?.toIntOrNull(),
+            lowPower = parts.getOrNull(2)?.ifBlank { "N/A" } ?: "N/A",
+            fixedNow = parts.getOrNull(3)?.trim() == "1"
+        )
     }
 
     fun buildCommand(
         p0_min: Int = MIN_P0,
         p0_max: Int = MAX_P0
     ): String {
-        val safeMin = p0_min.coerceAtLeast(1)
-        val safeMax = p0_max.coerceAtLeast(safeMin)
+        val safeMin = if (p0_min >= 1900000) p0_min else MIN_P0
+        val safeMax = if (p0_max >= safeMin) p0_max else MAX_P0
 
         return """
             settings put global low_power 1 2>/dev/null || true
             settings put global low_power_sticky 1 2>/dev/null || true
             settings put global activity_manager_constants "$ACTIVITY_MANAGER_CONSTANTS" 2>/dev/null || true
 
-            if [ -d /sys/devices/system/cpu/cpufreq/policy0 ]; then
-                chmod 644 /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq \
-                          /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
-                echo "$safeMax" > /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
-                echo "$safeMin" > /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null || true
-                echo "$safeMax" > /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
-            fi
-
-            for pol in /sys/devices/system/cpu/cpufreq/policy*; do
-                [ -d "${'$'}pol" ] || continue
-                [ "${'$'}pol" = "/sys/devices/system/cpu/cpufreq/policy0" ] && continue
-                max_avail=$(cat "${'$'}pol/cpuinfo_max_freq" 2>/dev/null)
-                if [ -n "${'$'}max_avail" ] && [ "${'$'}max_avail" -gt 1900000 ] 2>/dev/null; then
-                    min_avail=$(cat "${'$'}pol/cpuinfo_min_freq" 2>/dev/null)
-                    chmod 644 "${'$'}pol/scaling_min_freq" "${'$'}pol/scaling_max_freq" 2>/dev/null || true
-                    if [ -n "${'$'}max_avail" ]; then
-                        echo "${'$'}max_avail" > "${'$'}pol/scaling_max_freq" 2>/dev/null || true
+            apply_p0_lock() {
+                if [ -d /sys/devices/system/cpu/cpufreq/policy0 ]; then
+                    chmod 644 /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq \
+                              /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
+                    cur_max=${'$'}(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null)
+                    cur_min=${'$'}(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null)
+                    if [ "${'$'}cur_max" != "$safeMax" ]; then
+                        echo "$safeMax" > /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
                     fi
-                    if [ -n "${'$'}min_avail" ]; then
-                        echo "${'$'}min_avail" > "${'$'}pol/scaling_min_freq" 2>/dev/null || true
+                    if [ "${'$'}cur_min" != "$safeMin" ]; then
+                        echo "$safeMin" > /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null || true
+                    fi
+                    cur_max_after=${'$'}(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null)
+                    if [ "${'$'}cur_max_after" != "$safeMax" ]; then
+                        echo "$safeMax" > /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
                     fi
                 fi
+            }
+
+            apply_p0_lock
+
+            rm -f /dev/.cputuner_guard.stop
+            for pid in ${'$'}(ps -ef 2>/dev/null | grep "cputuner_policy0_guard" | grep -v grep | awk '{print ${'$'}2}'); do
+                kill -9 "${'$'}pid" 2>/dev/null || true
             done
 
-            echo "تم التطبيق: policy0=$safeMin/$safeMax | توفير الطاقة=$(settings get global low_power 2>/dev/null) | الثابت=$(settings get global low_power_sticky 2>/dev/null)"
+            (
+                # cputuner_policy0_guard
+                while [ ! -f /dev/.cputuner_guard.stop ]; do
+                    sleep 2
+                    [ -f /dev/.cputuner_guard.stop ] && break
+                    if [ -d /sys/devices/system/cpu/cpufreq/policy0 ]; then
+                        m_now=${'$'}(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null)
+                        x_now=${'$'}(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null)
+                        if [ "${'$'}m_now" != "$safeMin" ] || [ "${'$'}x_now" != "$safeMax" ]; then
+                            chmod 644 /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq \
+                                      /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
+                            echo "$safeMax" > /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
+                            echo "$safeMin" > /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null || true
+                            echo "$safeMax" > /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
+                        fi
+                    fi
+                done
+            ) >/dev/null 2>&1 &
+
+            echo "locked policy0=$safeMin/$safeMax (2400 policies ignored) | low_power=${'$'}(settings get global low_power 2>/dev/null) | sticky=${'$'}(settings get global low_power_sticky 2>/dev/null)"
         """.trimIndent()
     }
 
