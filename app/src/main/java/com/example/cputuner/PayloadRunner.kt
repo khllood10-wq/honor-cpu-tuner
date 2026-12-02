@@ -33,11 +33,13 @@ object PayloadRunner {
             if [ -d /sys/devices/system/cpu/cpufreq/policy0 ]; then
                 min_avail=$(cat /sys/devices/system/cpu/cpufreq/policy0/cpuinfo_min_freq 2>/dev/null)
                 max_avail=$(cat /sys/devices/system/cpu/cpufreq/policy0/cpuinfo_max_freq 2>/dev/null)
-                if [ -n "$min_avail" ] && [ -n "$max_avail" ]; then
-                    echo "$min_avail" > /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null || true
-                    echo "$max_avail" > /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
+                if [ -n "${'$'}min_avail" ] && [ -n "${'$'}max_avail" ]; then
+                    echo "${'$'}min_avail" > /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null || true
+                    echo "${'$'}max_avail" > /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
                 fi
-                echo "restored policy0 min=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null) max=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null)"
+                cur_min=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null)
+                cur_max=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null)
+                echo "restored policy0 min=${'$'}cur_min max=${'$'}cur_max"
             else
                 echo "policy0 directory not found"
             fi
@@ -75,7 +77,9 @@ object PayloadRunner {
                           /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
                 echo "$minVal" > /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq
                 echo "$maxVal" > /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq
-                echo "policy0 min=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null) max=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null)"
+                cur_min=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null)
+                cur_max=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null)
+                echo "policy0 min=${'$'}cur_min max=${'$'}cur_max"
             else
                 echo "policy0 directory not found"
             fi
