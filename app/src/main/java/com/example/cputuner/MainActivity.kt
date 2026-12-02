@@ -38,7 +38,7 @@ class MainActivity : Activity() {
             if (!isBusy) {
                 refreshStatusAsync()
             }
-            uiHandler.postDelayed(this, 4000L)
+            uiHandler.postDelayed(this, 5000L)
         }
     }
 
@@ -63,7 +63,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         uiHandler.removeCallbacks(refreshRunnable)
-        uiHandler.postDelayed(refreshRunnable, 1500L)
+        uiHandler.postDelayed(refreshRunnable, 2000L)
     }
 
     override fun onPause() {
