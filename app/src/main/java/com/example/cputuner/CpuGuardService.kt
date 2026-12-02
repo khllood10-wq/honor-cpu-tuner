@@ -20,6 +20,7 @@ class CpuGuardService : Service() {
         const val EXTRA_MIN_P0 = "extra_min_p0"
         const val EXTRA_MAX_P0 = "extra_max_p0"
         const val ACTION_STOP_SERVICE = "action_stop_cpu_guard_service"
+        private const val CHECK_INTERVAL_MS = 20000L
 
         fun startGuard(
             context: Context,
@@ -49,7 +50,7 @@ class CpuGuardService : Service() {
     private var targetMin = PayloadRunner.MIN_P0
     private var targetMax = PayloadRunner.MAX_P0
     private var fixCount = 0
-    private var lastEvent = "تم التفعيل وتثبيت policy0 على 1900000"
+    private var lastEvent = "تم التفعيل وتثبيت policy0 على 1900000 (فحص كل 20ث)"
 
     private val monitorRunnable = object : Runnable {
         override fun run() {
@@ -65,15 +66,15 @@ class CpuGuardService : Service() {
                 }
 
                 val summaryLine =
-                    "policy0: min=${check.minFreq ?: "-"} max=${check.maxFreq ?: "-"} | low_power=${check.lowPower}"
-                val detailLine = "$lastEvent | تصحيحات: $fixCount"
+                    "policy0: min=${check.minFreq ?: "-"} max=${check.maxFreq ?: "-"} \vert{} low_power=${check.lowPower}"
+                val detailLine = "$lastEvent \vert{} تصحيحات: $fixCount"
 
                 handler.post {
                     updateNotification(summaryLine, detailLine)
                 }
             }.start()
 
-            handler.postDelayed(this, 2500L)
+            handler.postDelayed(this, CHECK_INTERVAL_MS)
         }
     }
 
@@ -84,7 +85,7 @@ class CpuGuardService : Service() {
             NOTIFICATION_ID,
             buildNotification(
                 title = "مراقب المعالج نشط (CPU Tuner)",
-                line1 = "جاري بدء المراقبة وتثبيت policy0...",
+                line1 = "جاري بدء المراقبة وتثبيت policy0 (كل 20 ثانية)...",
                 line2 = lastEvent
             )
         )
