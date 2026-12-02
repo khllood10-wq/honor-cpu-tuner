@@ -58,16 +58,16 @@ class CpuGuardService : Service() {
                 val check = PayloadRunner.enforcePolicy0OnceAndRead(targetMin, targetMax)
                 if (check.fixedNow) {
                     fixCount += 1
-                    lastEvent = "تم منع النزول لـ 300 وإرجاعه لـ $targetMax (مرة #$fixCount)"
+                    lastEvent = "تم منع الهبوط الى 300 واعادته الى $targetMax (مرة #$fixCount)"
                 } else if (check.minFreq != null && check.minFreq < targetMin) {
-                    lastEvent = "رُصد هبوط (${check.minFreq}) وجارٍ التثبيت"
+                    lastEvent = "رصد هبوط (${check.minFreq}) وجاري التثبيت"
                 } else {
                     lastEvent = "مستقر على $targetMax | 2400 حر التغير"
                 }
 
                 val summaryLine =
-                    "policy0: min=${check.minFreq ?: "-"} max=${check.maxFreq ?: "-"} \vert{} low_power=${check.lowPower}"
-                val detailLine = "$lastEvent \vert{} تصحيحات: $fixCount"
+                    "policy0: min=${check.minFreq ?: "-"} max=${check.maxFreq ?: "-"} | low_power=${check.lowPower}"
+                val detailLine = "$lastEvent | تصحيحات: $fixCount"
 
                 handler.post {
                     updateNotification(summaryLine, detailLine)
