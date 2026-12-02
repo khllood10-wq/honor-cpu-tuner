@@ -140,8 +140,157 @@ object PayloadRunner {
             if [ -d /sys/devices/system/cpu/cpufreq/policy0 ]; then
                 minf=${'$'}(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null)
                 maxf=${'$'}(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null)
-                if [ "${'$'}minf" != "$safeMin" ] \vert{}\vert{} [ "${'$'}maxf" != "$safeMax" ]; then
+                if [ "${'$'}minf" != "$safeMin" ] || [ "${'$'}maxf" != "$safeMax" ]; then
                     chmod 644 /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq \
                               /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
                     echo "$safeMax" > /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
-                    echo "$safeMin" > /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/
+                    echo "$safeMin" > /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null || true
+                    echo "$safeMax" > /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
+                    fixed=1
+                fi
+                minf=${'$'}(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null)
+                maxf=${'$'}(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null)
+            else
+                minf=""
+                maxf=""
+            fi
+            lp=${'$'}(settings get global low_power 2>/dev/null || echo "N/A")
+            echo "${'$'}{minf}|${'$'}{maxf}|${'$'}{lp}|${'$'}{fixed}"
+        """.trimIndent()
+
+        val res = executeAsRoot(script)
+        val lastLine: String = res.output.lineSequence().lastOrNull() ?: ""
+        val parts: List<String> = if (lastLine.isNotEmpty()) lastLine.split("|") else emptyList()
+        return GuardStatus(
+            minFreq = parts.getOrNull(0)?.trim()?.toIntOrNull(),
+            maxFreq = parts.getOrNull(1)?.trim()?.toIntOrNull(),
+            lowPower = parts.getOrNull(2)?.trim()?.ifBlank { "N/A" } ?: "N/A",
+            fixedNow = parts.getOrNull(3)?.trim() == "1"
+        )
+    }
+
+    fun buildCommand(
+        p0_min: Int = MIN_P0,
+        p0_max: Int = MAX_P0
+    ): String {
+        val safeMin = if (p0_min >= 1900000) p0_min else MIN_P0
+        val safeMax = if (p0_max >= safeMin) p0_max else MAX_P0
+
+        return """
+            settings put global low_power 1 2>/dev/null || true
+            settings put global low_power_sticky 1 2>/dev/null || true
+            settings put global activity_manager_constants "$ACTIVITY_MANAGER_CONSTANTS" 2>/dev/null || true
+
+            if [ -d /sys/devices/system/cpu/cpufreq/policy0 ]; then
+                chmod 644 /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq \
+                          /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
+                echo "$safeMax" > /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
+                echo "$safeMin" > /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null || true
+                echo "$safeMax" > /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
+            fi
+
+            rm -f /dev/.cputuner_guard.stop
+            for pid in ${'$'}(ps -ef 2>/dev/null | grep "cputuner_policy0_guard" | grep -v grep | awk '{print ${'$'}2}'); do
+                kill -9 "${'$'}pid" 2>/dev/null || true
+            done
+
+            setsid sh -c '
+                while [ ! -f /dev/.cputuner_guard.stop ]; do
+                    sleep 5
+                    [ -f /dev/.cputuner_guard.stop ] && break
+                    if [ -d /sys/devices/system/cpu/cpufreq/policy0 ]; then
+                        m_now=${'$'}(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null)
+                        x_now=${'$'}(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null)
+                        if [ "${'$'}m_now" != "$safeMin" ] || [ "${'$'}x_now" != "$safeMax" ]; then
+                            chmod 644 /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq \
+                                      /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
+                            echo "$safeMax" > /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
+                            echo "$safeMin" > /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null || true
+                            echo "$safeMax" > /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
+                        fi
+                    fi
+                done
+            ' </dev/null >/dev/null 2>&1 &
+
+            echo "applied policy0=$safeMin/$safeMax low_power=${'$'}(settings get global low_power 2>/dev/null)"
+        """.trimIndent()
+    }
+
+    fun applyPolicy0(
+        p0_min: Int = MIN_P0,
+        p0_max: Int = MAX_P0
+    ): RunResult {
+        val script = buildCommand(p0_min = p0_min, p0_max = p0_max)
+        return executeAsRoot(script)
+    }
+
+    fun executeAsRoot(command: String): RunResult {
+        return try {
+            val process = Runtime.getRuntime().exec("su")
+            val outputBuilder = StringBuilder()
+
+            val outThread = Thread {
+                try {
+                    BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
+                        var line: String?
+                        while (reader.readLine().also { line = it } != null) {
+                            synchronized(outputBuilder) {
+                                outputBuilder.appendLine(line)
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+
+            val errThread = Thread {
+                try {
+                    BufferedReader(InputStreamReader(process.errorStream)).use { errReader ->
+                        var line: String?
+                        while (errReader.readLine().also { line = it } != null) {
+                            synchronized(outputBuilder) {
+                                outputBuilder.appendLine("err: $line")
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+
+            outThread.start()
+            errThread.start()
+
+            DataOutputStream(process.outputStream).use { os ->
+                os.writeBytes("$command\n")
+                os.writeBytes("exit\n")
+                os.flush()
+            }
+
+            val finished = process.waitFor(8, TimeUnit.SECONDS)
+            if (!finished) {
+                process.destroyForcibly()
+                return RunResult(
+                    success = false,
+                    output = "انتهت مهلة تنفيذ أمر الروت",
+                    exitCode = -2
+                )
+            }
+
+            outThread.join(1000)
+            errThread.join(1000)
+
+            val exitCode = process.exitValue()
+            RunResult(
+                success = exitCode == 0,
+                output = outputBuilder.toString().trim(),
+                exitCode = exitCode
+            )
+        } catch (e: Exception) {
+            RunResult(
+                success = false,
+                output = e.message ?: "خطأ غير معروف عند تنفيذ أمر الروت",
+                exitCode = -1
+            )
+        }
+    }
+}
