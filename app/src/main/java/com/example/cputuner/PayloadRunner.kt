@@ -1,74 +1,85 @@
 package com.example.cputuner
 
-import android.content.Context
-import java.io.File
-import java.io.FileOutputStream
+import java.io.BufferedReader
+import java.io.DataOutputStream
+import java.io.InputStreamReader
 
 object PayloadRunner {
+    // 1900 MHz = 1900000 kHz
+    const val MIN_P0 = 1900000
+    const val MAX_P0 = 1900000
 
-    fun runPayload(context: Context): Pair<Boolean, String> {
+    data class RunResult(
+        val success: Boolean,
+        val output: String,
+        val exitCode: Int
+    )
+
+    fun buildCommand(
+        p0_min: Int = MIN_P0,
+        p0_max: Int = MAX_P0
+    ): String {
+        val minVal = p0_min.coerceAtLeast(1)
+        val maxVal = p0_max.coerceAtLeast(minVal)
+
+        return """
+            if [ -d /sys/devices/system/cpu/cpufreq/policy0 ]; then
+                chmod 644 /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq \
+                          /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
+                echo "$minVal" > /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq
+                echo "$maxVal" > /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq
+                echo "policy0 min=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null) max=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null)"
+            else
+                echo "policy0 directory not found"
+            fi
+        """.trimIndent()
+    }
+
+    fun applyPolicy0(
+        p0_min: Int = MIN_P0,
+        p0_max: Int = MAX_P0
+    ): RunResult {
+        val script = buildCommand(p0_min = p0_min, p0_max = p0_max)
+        return executeAsRoot(script)
+    }
+
+    fun executeAsRoot(command: String): RunResult {
         return try {
-            val outFile = File(context.filesDir, "payload.sh")
-            context.assets.open("payload.sh").use { input ->
-                FileOutputStream(outFile).use { output ->
-                    input.copyTo(output)
+            val process = Runtime.getRuntime().exec("su")
+            val outputBuilder = StringBuilder()
+
+            DataOutputStream(process.outputStream).use { os ->
+                os.writeBytes("$command\n")
+                os.writeBytes("exit\n")
+                os.flush()
+            }
+
+            BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
+                var line: String?
+                while (reader.readLine().also { line = it } != null) {
+                    outputBuilder.appendLine(line)
                 }
             }
-            outFile.setExecutable(true)
 
-            val cmd = "su -c 'sh \"${outFile.absolutePath}\"'"
-            val proc = Runtime.getRuntime().exec(arrayOf("sh", "-c", cmd))
-            val exitCode = proc.waitFor()
-            val err = proc.errorStream.bufferedReader().readText().trim()
-
-            if (exitCode == 0) {
-                Pair(true, "تم تطبيق البايلود بنجاح")
-            } else {
-                Pair(false, "فشل التطبيق (رمز $exitCode): $err")
+            BufferedReader(InputStreamReader(process.errorStream)).use { errReader ->
+                var line: String?
+                while (errReader.readLine().also { line = it } != null) {
+                    outputBuilder.appendLine("ERR: $line")
+                }
             }
-        } catch (e: Exception) {
-            Pair(false, "خطأ: ${e.message}")
-        }
-    }
 
-    fun stopAndRestore(): Pair<Boolean, String> {
-        return try {
-            val restoreCmd = """
-                su -c '
-                pkill -9 -f "payload.sh" 2>/dev/null || true
-                settings put global low_power 0 2>/dev/null
-                settings put global low_power_sticky 0 2>/dev/null
-                MAX_P0=$(cat /sys/devices/system/cpu/cpufreq/policy0/cpuinfo_max_freq 2>/dev/null)
-                MIN_P0=$(cat /sys/devices/system/cpu/cpufreq/policy0/cpuinfo_min_freq 2>/dev/null)
-                [ -n "$MAX_P0" ] && echo "$MAX_P0" > /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null
-                [ -n "$MIN_P0" ] && echo "$MIN_P0" > /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null
-                '
-            """.trimIndent()
-            val proc = Runtime.getRuntime().exec(arrayOf("sh", "-c", restoreCmd))
-            val code = proc.waitFor()
-            if (code == 0) Pair(true, "تم الإيقاف واستعادة حدود النظام الافتراضية")
-            else Pair(false, "تعذر الإيقاف الكامل (رمز $code)")
+            val exitCode = process.waitFor()
+            RunResult(
+                success = exitCode == 0,
+                output = outputBuilder.toString().trim(),
+                exitCode = exitCode
+            )
         } catch (e: Exception) {
-            Pair(false, "خطأ أثناء الإيقاف: ${e.message}")
-        }
-    }
-
-    fun readCurrentFreqSummary(): String {
-        return try {
-            val cmd = """
-                su -c '
-                p0_min=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null)
-                p0_max=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null)
-                p4_cur=$(cat /sys/devices/system/cpu/cpufreq/policy4/scaling_cur_freq 2>/dev/null)
-                echo "policy0: ${p0_min} - ${p0_max} KHz | policy4 cur: ${p4_cur} KHz"
-                '
-            """.trimIndent()
-            val proc = Runtime.getRuntime().exec(arrayOf("sh", "-c", cmd))
-            val out = proc.inputStream.bufferedReader().readText().trim()
-            proc.waitFor()
-            if (out.isNotEmpty()) out else "تعذر قراءة الترددات (تأكد من صلاحية الروت)"
-        } catch (_: Exception) {
-            "تعذر قراءة الترددات"
+            RunResult(
+                success = false,
+                output = e.message ?: "Unknown root execution error",
+                exitCode = -1
+            )
         }
     }
 }
