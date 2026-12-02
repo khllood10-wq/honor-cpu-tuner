@@ -10,7 +10,7 @@ object PayloadRunner {
     const val MIN_P0 = 1900000
     const val MAX_P0 = 1900000
 
-    // ثوابت مدير العمليات كما وردت في السجل الملتقط حرفياً
+    // جميع ثوابت مدير العمليات والذاكرة والطاقة كما وردت في السجل الملتقط
     const val ACTIVITY_MANAGER_CONSTANTS =
         "max_cached_processes=16," +
             "background_settle_time=60000," +
@@ -91,6 +91,7 @@ object PayloadRunner {
         val readScript = """
             lp=$(settings get global low_power 2>/dev/null || echo "غير متاح")
             lps=$(settings get global low_power_sticky 2>/dev/null || echo "غير متاح")
+            amc=$(settings get global activity_manager_constants 2>/dev/null || echo "غير متاح")
             p0_summary="policy0 غير متاح"
             if [ -d /sys/devices/system/cpu/cpufreq/policy0 ]; then
                 cur=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq 2>/dev/null || echo "غير متاح")
@@ -98,7 +99,7 @@ object PayloadRunner {
                 maxf=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || echo "غير متاح")
                 p0_summary="policy0 الحالي=${'$'}cur | الأدنى=${'$'}minf | الأقصى=${'$'}maxf"
             fi
-            echo "${'$'}p0_summary | توفير الطاقة=${'$'}lp | الثابت=${'$'}lps"
+            echo "${'$'}p0_summary | توفير الطاقة=${'$'}lp | الثابت=${'$'}lps | constants=${'$'}amc"
         """.trimIndent()
         val res = executeAsRoot(readScript)
         return if (res.output.isNotBlank()) res.output else "تعذر قراءة الحالة الحالية"
@@ -115,7 +116,6 @@ object PayloadRunner {
             settings put global low_power 1 2>/dev/null || true
             settings put global low_power_sticky 1 2>/dev/null || true
             settings put global activity_manager_constants "$ACTIVITY_MANAGER_CONSTANTS" 2>/dev/null || true
-            am broadcast -a android.os.action.POWER_SAVE_MODE_CHANGED 2>/dev/null || true
 
             if [ -d /sys/devices/system/cpu/cpufreq/policy0 ]; then
                 chmod 644 /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq \
