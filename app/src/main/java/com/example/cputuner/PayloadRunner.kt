@@ -196,7 +196,7 @@ object PayloadRunner {
 
             setsid sh -c '
                 while [ ! -f /dev/.cputuner_guard.stop ]; do
-                    sleep 5
+                    sleep 20
                     [ -f /dev/.cputuner_guard.stop ] && break
                     if [ -d /sys/devices/system/cpu/cpufreq/policy0 ]; then
                         m_now=${'$'}(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null)
