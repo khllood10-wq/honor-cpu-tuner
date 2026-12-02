@@ -4,13 +4,12 @@ import android.content.Context
 import java.io.BufferedReader
 import java.io.DataOutputStream
 import java.io.InputStreamReader
+import java.util.concurrent.TimeUnit
 
 object PayloadRunner {
-    // تثبيت policy0 على 1900000 كيلوهرتز (1.9 جيجاهرتز)
     const val MIN_P0 = 1900000
     const val MAX_P0 = 1900000
 
-    // جميع ثوابت مدير العمليات والذاكرة والطاقة كما وردت في السجل الملتقط
     const val ACTIVITY_MANAGER_CONSTANTS =
         "max_cached_processes=16," +
             "background_settle_time=60000," +
@@ -67,14 +66,21 @@ object PayloadRunner {
         val safeMin = if (p0_min >= 1900000) p0_min else MIN_P0
         val safeMax = if (p0_max >= safeMin) p0_max else MAX_P0
         val appContext = context?.applicationContext
-        val result = applyPolicy0(p0_min = safeMin, p0_max = safeMax)
-        appContext?.let { CpuGuardService.startGuard(it, safeMin, safeMax) }
-        return result
+
+        try {
+            appContext?.let { CpuGuardService.startGuard(it, safeMin, safeMax) }
+        } catch (_: Throwable) {
+        }
+
+        return applyPolicy0(p0_min = safeMin, p0_max = safeMax)
     }
 
     fun stopAndRestore(context: Context? = null): RunResult {
         val appContext = context?.applicationContext
-        appContext?.let { CpuGuardService.stopGuard(it) }
+        try {
+            appContext?.let { CpuGuardService.stopGuard(it) }
+        } catch (_: Throwable) {
+        }
 
         val restoreScript = """
             rm -f /dev/.cputuner_guard.stop
@@ -174,41 +180,28 @@ object PayloadRunner {
             settings put global low_power_sticky 1 2>/dev/null || true
             settings put global activity_manager_constants "$ACTIVITY_MANAGER_CONSTANTS" 2>/dev/null || true
 
-            apply_p0_lock() {
-                if [ -d /sys/devices/system/cpu/cpufreq/policy0 ]; then
-                    chmod 644 /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq \
-                              /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
-                    cur_max=${'$'}(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null)
-                    cur_min=${'$'}(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null)
-                    if [ "${'$'}cur_max" != "$safeMax" ]; then
-                        echo "$safeMax" > /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
-                    fi
-                    if [ "${'$'}cur_min" != "$safeMin" ]; then
-                        echo "$safeMin" > /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null || true
-                    fi
-                    cur_max_after=${'$'}(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null)
-                    if [ "${'$'}cur_max_after" != "$safeMax" ]; then
-                        echo "$safeMax" > /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
-                    fi
-                fi
-            }
-
-            apply_p0_lock
+            if [ -d /sys/devices/system/cpu/cpufreq/policy0 ]; then
+                chmod 644 /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq \
+                          /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
+                echo "$safeMax" > /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
+                echo "$safeMin" > /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null || true
+                echo "$safeMax" > /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
+            fi
 
             rm -f /dev/.cputuner_guard.stop
             for pid in ${'$'}(ps -ef 2>/dev/null | grep "cputuner_policy0_guard" | grep -v grep | awk '{print ${'$'}2}'); do
                 kill -9 "${'$'}pid" 2>/dev/null || true
             done
 
-            (
+            setsid sh -c '
                 # cputuner_policy0_guard
                 while [ ! -f /dev/.cputuner_guard.stop ]; do
-                    sleep 2
+                    sleep 5
                     [ -f /dev/.cputuner_guard.stop ] && break
                     if [ -d /sys/devices/system/cpu/cpufreq/policy0 ]; then
-                        m_now=${'$'}(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null)
-                        x_now=${'$'}(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null)
-                        if [ "${'$'}m_now" != "$safeMin" ] || [ "${'$'}x_now" != "$safeMax" ]; then
+                        m_now=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null)
+                        x_now=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null)
+                        if [ "$m_now" != "$safeMin" ] || [ "$x_now" != "$safeMax" ]; then
                             chmod 644 /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq \
                                       /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
                             echo "$safeMax" > /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || true
@@ -217,9 +210,9 @@ object PayloadRunner {
                         fi
                     fi
                 done
-            ) >/dev/null 2>&1 &
+            ' </dev/null >/dev/null 2>&1 &
 
-            echo "locked policy0=$safeMin/$safeMax (2400 policies ignored) | low_power=${'$'}(settings get global low_power 2>/dev/null) | sticky=${'$'}(settings get global low_power_sticky 2>/dev/null)"
+            echo "applied policy0=$safeMin/$safeMax low_power=${'$'}(settings get global low_power 2>/dev/null)"
         """.trimIndent()
     }
 
@@ -236,27 +229,57 @@ object PayloadRunner {
             val process = Runtime.getRuntime().exec("su")
             val outputBuilder = StringBuilder()
 
+            val outThread = Thread {
+                try {
+                    BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
+                        var line: String?
+                        while (reader.readLine().also { line = it } != null) {
+                            synchronized(outputBuilder) {
+                                outputBuilder.appendLine(line)
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+
+            val errThread = Thread {
+                try {
+                    BufferedReader(InputStreamReader(process.errorStream)).use { errReader ->
+                        var line: String?
+                        while (errReader.readLine().also { line = it } != null) {
+                            synchronized(outputBuilder) {
+                                outputBuilder.appendLine("err: $line")
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+
+            outThread.start()
+            errThread.start()
+
             DataOutputStream(process.outputStream).use { os ->
                 os.writeBytes("$command\n")
                 os.writeBytes("exit\n")
                 os.flush()
             }
 
-            BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
-                var line: String?
-                while (reader.readLine().also { line = it } != null) {
-                    outputBuilder.appendLine(line)
-                }
+            val finished = process.waitFor(8, TimeUnit.SECONDS)
+            if (!finished) {
+                process.destroyForcibly()
+                return RunResult(
+                    success = false,
+                    output = "انتهت مهلة تنفيذ أمر الروت",
+                    exitCode = -2
+                )
             }
 
-            BufferedReader(InputStreamReader(process.errorStream)).use { errReader ->
-                var line: String?
-                while (errReader.readLine().also { line = it } != null) {
-                    outputBuilder.appendLine("خطأ: $line")
-                }
-            }
+            outThread.join(1000)
+            errThread.join(1000)
 
-            val exitCode = process.waitFor()
+            val exitCode = process.exitValue()
             RunResult(
                 success = exitCode == 0,
                 output = outputBuilder.toString().trim(),
