@@ -27,22 +27,28 @@ class CpuGuardService : Service() {
             minP0: Int = PayloadRunner.MIN_P0,
             maxP0: Int = PayloadRunner.MAX_P0
         ) {
-            val intent = Intent(context, CpuGuardService::class.java).apply {
-                putExtra(EXTRA_MIN_P0, minP0)
-                putExtra(EXTRA_MAX_P0, maxP0)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            try {
+                val intent = Intent(context, CpuGuardService::class.java).apply {
+                    putExtra(EXTRA_MIN_P0, minP0)
+                    putExtra(EXTRA_MAX_P0, maxP0)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (_: Throwable) {
             }
         }
 
         fun stopGuard(context: Context) {
-            val intent = Intent(context, CpuGuardService::class.java).apply {
-                action = ACTION_STOP_SERVICE
+            try {
+                val intent = Intent(context, CpuGuardService::class.java).apply {
+                    action = ACTION_STOP_SERVICE
+                }
+                context.startService(intent)
+            } catch (_: Throwable) {
             }
-            context.startService(intent)
         }
     }
 
@@ -55,22 +61,25 @@ class CpuGuardService : Service() {
     private val monitorRunnable = object : Runnable {
         override fun run() {
             Thread {
-                val check = PayloadRunner.enforcePolicy0OnceAndRead(targetMin, targetMax)
-                if (check.fixedNow) {
-                    fixCount += 1
-                    lastEvent = "تم منع الهبوط الى 300 واعادته الى $targetMax (مرة #$fixCount)"
-                } else if (check.minFreq != null && check.minFreq < targetMin) {
-                    lastEvent = "رصد هبوط (${check.minFreq}) وجاري التثبيت"
-                } else {
-                    lastEvent = "مستقر على $targetMax | 2400 حر التغير"
-                }
+                try {
+                    val check = PayloadRunner.enforcePolicy0OnceAndRead(targetMin, targetMax)
+                    if (check.fixedNow) {
+                        fixCount += 1
+                        lastEvent = "تم منع الهبوط الى 300 واعادته الى $targetMax (مرة #$fixCount)"
+                    } else if (check.minFreq != null && check.minFreq < targetMin) {
+                        lastEvent = "رصد هبوط (${check.minFreq}) وجاري التثبيت"
+                    } else {
+                        lastEvent = "مستقر على $targetMax | 2400 حر التغير"
+                    }
 
-                val summaryLine =
-                    "policy0: min=${check.minFreq ?: "-"} max=${check.maxFreq ?: "-"} | low_power=${check.lowPower}"
-                val detailLine = "$lastEvent | تصحيحات: $fixCount"
+                    val summaryLine =
+                        "policy0: min=${check.minFreq ?: "-"} max=${check.maxFreq ?: "-"} | low_power=${check.lowPower}"
+                    val detailLine = "$lastEvent | تصحيحات: $fixCount"
 
-                handler.post {
-                    updateNotification(summaryLine, detailLine)
+                    handler.post {
+                        updateNotification(summaryLine, detailLine)
+                    }
+                } catch (_: Throwable) {
                 }
             }.start()
 
@@ -80,30 +89,43 @@ class CpuGuardService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        createNotificationChannel()
-        startForeground(
-            NOTIFICATION_ID,
-            buildNotification(
-                title = "مراقب المعالج نشط (CPU Tuner)",
+        try {
+            createNotificationChannel()
+            startForegroundSafely(
                 line1 = "جاري بدء المراقبة وتثبيت policy0 (كل 20 ثانية)...",
                 line2 = lastEvent
             )
-        )
+        } catch (_: Throwable) {
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP_SERVICE) {
+        try {
+            createNotificationChannel()
+            startForegroundSafely(
+                line1 = "مراقبة policy0 نشطة (كل 20 ثانية)...",
+                line2 = lastEvent
+            )
+
+            if (intent?.action == ACTION_STOP_SERVICE) {
+                handler.removeCallbacks(monitorRunnable)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                } else {
+                    @Suppress("DEPRECATION")
+                    stopForeground(true)
+                }
+                stopSelf()
+                return START_NOT_STICKY
+            }
+
+            targetMin = intent?.getIntExtra(EXTRA_MIN_P0, PayloadRunner.MIN_P0) ?: PayloadRunner.MIN_P0
+            targetMax = intent?.getIntExtra(EXTRA_MAX_P0, PayloadRunner.MAX_P0) ?: PayloadRunner.MAX_P0
+
             handler.removeCallbacks(monitorRunnable)
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-            return START_NOT_STICKY
+            handler.postDelayed(monitorRunnable, 1500L)
+        } catch (_: Throwable) {
         }
-
-        targetMin = intent?.getIntExtra(EXTRA_MIN_P0, PayloadRunner.MIN_P0) ?: PayloadRunner.MIN_P0
-        targetMax = intent?.getIntExtra(EXTRA_MAX_P0, PayloadRunner.MAX_P0) ?: PayloadRunner.MAX_P0
-
-        handler.removeCallbacks(monitorRunnable)
-        handler.post(monitorRunnable)
         return START_STICKY
     }
 
@@ -114,18 +136,33 @@ class CpuGuardService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private fun startForegroundSafely(line1: String, line2: String) {
+        try {
+            val notif = buildNotification(
+                title = "مراقب المعالج نشط (CPU Tuner)",
+                line1 = line1,
+                line2 = line2
+            )
+            startForeground(NOTIFICATION_ID, notif)
+        } catch (_: Throwable) {
+        }
+    }
+
     private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "حالة تثبيت المعالج والطاقة",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "يعرض التحديث المباشر لحالة policy0 وتوفير الطاقة"
-                setShowBadge(false)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    "حالة تثبيت المعالج والطاقة",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "يعرض التحديث المباشر لحالة policy0 وتوفير الطاقة"
+                    setShowBadge(false)
+                }
+                manager.createNotificationChannel(channel)
             }
-            manager.createNotificationChannel(channel)
+        } catch (_: Throwable) {
         }
     }
 
@@ -144,14 +181,18 @@ class CpuGuardService : Service() {
     }
 
     private fun updateNotification(line1: String, line2: String) {
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(
-            NOTIFICATION_ID,
-            buildNotification(
-                title = "مراقب المعالج نشط (CPU Tuner)",
-                line1 = line1,
-                line2 = line2
+        try {
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            manager.notify(
+                NOTIFICATION_ID,
+                buildNotification(
+                    title = "مراقب المعالج نشط (CPU Tuner)",
+                    line1 = line1,
+                    line2 = line2
+                )
             )
-        )
+        } catch (_: Throwable) {
+        }
     }
 }
+ 
